@@ -1459,6 +1459,44 @@ impl Settings {
         });
     }
 
+    fn show_export_timing(ui: &mut Ui, _app: &mut CalibRawApp) {
+        use calibraw_gpu::stage_timing;
+
+        if !stage_timing::requested() {
+            ui.label(tr("Restart with CALIBRAW_GPU_STAGE_TIMING=1 to collect GPU export timings."));
+            return;
+        }
+        if !stage_timing::installed() {
+            ui.label(tr("GPU timestamp queries are unavailable on this device."));
+            return;
+        }
+        let Some(snapshot) = stage_timing::last_export_timing() else {
+            ui.label(tr("Run an export to collect GPU timings."));
+            return;
+        };
+        if snapshot.pending_stages > 0 {
+            ui.label(tr_fmt(
+                "Incomplete timing: {count} stages did not report timestamps.",
+                &[("count", &snapshot.pending_stages.to_string())],
+            ));
+        }
+        for phase in &snapshot.phases {
+            let label = format!("{} · {:.2} ms", phase.phase, phase.milliseconds);
+            moduwu_design::disclosure(ui, &phase.phase, &label, false, |ui| {
+                ui.label(tr_fmt(
+                    "{stages} stages, {untimed} untimed passes",
+                    &[
+                        ("stages", &phase.stages.to_string()),
+                        ("untimed", &phase.untimed.to_string()),
+                    ],
+                ));
+                for pass in &phase.passes {
+                    ui.label(format!("{} · {:.2} ms", pass.label, pass.milliseconds));
+                }
+            });
+        }
+    }
+
     fn show_diagnostics_section(ui: &mut Ui, app: &mut CalibRawApp, layout: ScreenLayout) {
         Self::description(
             ui,

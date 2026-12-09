@@ -9,7 +9,7 @@
 
 use super::color_profile::{
     compress_display_brightness, compress_gamut_distances, display_linear_rec2020_to_srgb,
-    gamut_reach, rgb_fits_display,
+    gamut_channels, gamut_reach, rgb_fits_display, GamutChannel,
 };
 use crate::color_math::{rec2020_to_linear_srgb, srgb_decode, srgb_encode};
 use crate::matrix::{transform, Matrix3};
@@ -206,8 +206,8 @@ pub struct OutputTransform {
     /// Linear sRGB to linear output RGB, through the PCS of both profiles.
     linear_srgb_to_output: Matrix3,
     /// How far Rec.2020 lies outside the space in each of its channels
-    /// ([`gamut_reach`]).
-    reach: [f32; 3],
+    /// ([`gamut_reach`]), as compression constants ([`gamut_channels`]).
+    gamut: [GamutChannel; 3],
     transfer: OutputTransfer,
 }
 
@@ -225,7 +225,9 @@ impl OutputTransform {
         Self {
             space,
             linear_srgb_to_output,
-            reach: gamut_reach(|rgb| transform(linear_srgb_to_output, rec2020_to_linear_srgb(rgb))),
+            gamut: gamut_channels(gamut_reach(|rgb| {
+                transform(linear_srgb_to_output, rec2020_to_linear_srgb(rgb))
+            })),
             transfer: space.transfer(),
         }
     }
@@ -244,7 +246,7 @@ impl OutputTransform {
         let within_white = compress_display_brightness(rec2020_to_linear_srgb(rgb), |srgb| {
             rgb_fits_display(transform(to_output, srgb))
         });
-        compress_gamut_distances(transform(to_output, within_white), self.reach)
+        compress_gamut_distances(transform(to_output, within_white), self.gamut)
             .map(|value| self.transfer.encode(value))
     }
 

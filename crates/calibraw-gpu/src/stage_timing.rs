@@ -39,6 +39,52 @@ const MAX_TIMED_PASSES: u32 = 256;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 static TIMER: OnceLock<Timer> = OnceLock::new();
+/// The last finished export's phase totals, for the Export timing panel.
+/// Written by [`ExportTiming::finish`], read by the UI; a poisoned lock
+/// skips publishing the result (readers return no snapshot on poison).
+static LAST_EXPORT: Mutex<Option<ExportTimingSnapshot>> = Mutex::new(None);
+
+/// One pass of an export phase, as the Export timing panel shows it.
+#[derive(Clone, Debug)]
+pub struct ExportPassSnapshot {
+    pub label: String,
+    pub milliseconds: f64,
+}
+
+/// One export phase (tone prepass, final tiles, …) of the last timed export.
+#[derive(Clone, Debug)]
+pub struct ExportPhaseSnapshot {
+    pub phase: String,
+    pub stages: u32,
+    pub milliseconds: f64,
+    pub untimed: u32,
+    /// Passes slowest first, as in the diagnostics log.
+    pub passes: Vec<ExportPassSnapshot>,
+}
+
+/// The last timed export's GPU phases, for the Export timing panel.
+#[derive(Clone, Debug)]
+pub struct ExportTimingSnapshot {
+    pub phases: Vec<ExportPhaseSnapshot>,
+    /// Submitted stages still missing timestamps when the settle deadline expired.
+    pub pending_stages: usize,
+}
+
+/// Whether stage timing was requested for this process ([`request`]).
+pub fn requested() -> bool {
+    REQUESTED.load(Ordering::Relaxed)
+}
+
+/// Whether stage timing is installed on the editor's device ([`install`]).
+pub fn installed() -> bool {
+    TIMER.get().is_some()
+}
+
+/// The last finished export's GPU phases, or `None` before the first timed
+/// export. The snapshot is replaced by every timed export.
+pub fn last_export_timing() -> Option<ExportTimingSnapshot> {
+    LAST_EXPORT.lock().ok().and_then(|snapshot| snapshot.clone())
+}
 
 struct Timer {
     device: wgpu::Device,
@@ -390,6 +436,12 @@ impl ExportTiming {
         for phase in &state.phases {
             calibraw_core::diagnostics::record(phase.summary());
         }
+        if let Ok(mut snapshot) = LAST_EXPORT.lock() {
+            *snapshot = Some(ExportTimingSnapshot {
+                phases: state.phases.iter().map(PhaseTotals::snapshot).collect(),
+                pending_stages: state.pending,
+            });
+        }
         if state.pending > 0 {
             calibraw_core::diagnostics::record(format!(
                 "GPU export timing incomplete: {} stages reported no times",
@@ -510,5 +562,25 @@ impl PhaseTotals {
         }
         line.push(')');
         line
+    }
+
+    /// The phase as the Export timing panel shows it, passes slowest first.
+    fn snapshot(&self) -> ExportPhaseSnapshot {
+        let mut passes: Vec<ExportPassSnapshot> = self
+            .passes
+            .iter()
+            .map(|(label, time)| ExportPassSnapshot {
+                label: label.clone(),
+                milliseconds: *time,
+            })
+            .collect();
+        passes.sort_by(|a, b| b.milliseconds.total_cmp(&a.milliseconds));
+        ExportPhaseSnapshot {
+            phase: self.phase.to_owned(),
+            stages: self.stages,
+            milliseconds: self.milliseconds,
+            untimed: self.untimed,
+            passes,
+        }
     }
 }

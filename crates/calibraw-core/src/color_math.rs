@@ -1,4 +1,5 @@
 use crate::matrix::{multiply, transform, Matrix3};
+use std::sync::LazyLock;
 
 /// CIE D65 white (x = 0.3127, y = 0.3290) normalized to Y = 1.
 pub const D65_XYZ: [f32; 3] = [0.950_455_9, 1.0, 1.089_057_8];
@@ -39,9 +40,90 @@ pub fn bradford_adaptation(source: [f32; 3], target: [f32; 3]) -> Option<Matrix3
     Some(multiply(BRADFORD_INV, multiply(diagonal, BRADFORD)))
 }
 
+/// A smooth curve sampled at evenly spaced nodes with its exact slopes, for
+/// cubic Hermite interpolation. Linear interpolation would need a far larger
+/// table to stay below one 16-bit step; the cubic matches the curve at every
+/// node; its accuracy between nodes depends on the curve and node spacing.
+/// Callers choose both to keep interpolation error below a 16-bit step.
+pub(crate) struct CubicHermiteLut {
+    values: Vec<f32>,
+    slopes: Vec<f32>,
+    start: f32,
+    step: f32,
+}
+
+impl CubicHermiteLut {
+    pub(crate) fn new(
+        start: f32,
+        end: f32,
+        intervals: usize,
+        value: impl Fn(f32) -> f32,
+        slope: impl Fn(f32) -> f32,
+    ) -> Self {
+        let intervals = intervals.max(1);
+        let step = (end - start) / intervals as f32;
+        let mut values = Vec::with_capacity(intervals + 1);
+        let mut slopes = Vec::with_capacity(intervals + 1);
+        for index in 0..=intervals {
+            let x = start + index as f32 * step;
+            values.push(value(x));
+            slopes.push(slope(x));
+        }
+        Self {
+            values,
+            slopes,
+            start,
+            step,
+        }
+    }
+
+    /// The curve at finite `x`, clamped to the table's range.
+    pub(crate) fn eval(&self, x: f32) -> f32 {
+        let intervals = self.values.len() - 1;
+        let scaled = ((x - self.start) / self.step).clamp(0.0, intervals as f32);
+        let index = (scaled as usize).min(intervals - 1);
+        let t = scaled - index as f32;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let y0 = self.values[index];
+        let y1 = self.values[index + 1];
+        let m0 = self.slopes[index] * self.step;
+        let m1 = self.slopes[index + 1] * self.step;
+        (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * m0
+            + (-2.0 * t3 + 3.0 * t2) * y1
+            + (t3 - t2) * m1
+    }
+}
+
+/// The sRGB power segment above its knee, as [`CubicHermiteLut`] nodes.
+/// The linear segment below the knee is exact arithmetic, not a table.
+const SRGB_KNEE: f32 = 0.003_130_8;
+const SRGB_LUT_INTERVALS: usize = 4096;
+
+static SRGB_ENCODE_LUT: LazyLock<CubicHermiteLut> = LazyLock::new(|| {
+    CubicHermiteLut::new(
+        SRGB_KNEE,
+        1.0,
+        SRGB_LUT_INTERVALS,
+        |x| 1.055 * x.powf(1.0 / 2.4) - 0.055,
+        |x| 1.055 / 2.4 * x.powf(1.0 / 2.4 - 1.0),
+    )
+});
+
 /// IEC 61966-2-1 sRGB encoding of a linear value, clamped to `[0, 1]`.
+/// The power segment is read from [`SRGB_ENCODE_LUT`] instead of `powf` per
+/// pixel; the table is built from the same formula, so the result differs
+/// from the exact curve by far less than one 16-bit step.
 pub fn srgb_encode(linear: f32) -> f32 {
-    srgb_encode_signed(linear.clamp(0.0, 1.0))
+    let clamped = linear.clamp(0.0, 1.0);
+    if !clamped.is_finite() {
+        return srgb_encode_signed(clamped);
+    }
+    if clamped <= SRGB_KNEE {
+        return clamped * 12.92;
+    }
+    SRGB_ENCODE_LUT.eval(clamped)
 }
 
 /// IEC 61966-2-1 sRGB decoding of an encoded value, clamped to `[0, 1]`.
