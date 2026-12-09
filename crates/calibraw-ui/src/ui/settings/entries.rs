@@ -334,6 +334,8 @@ const EXPORT: &[Setting] = &[
 ];
 
 const PERFORMANCE: &[Setting] = &[
+    Setting::view("export-timing", "Export timing", "GPU timings for the last timed export; excludes CPU processing, readback and file encoding.", Settings::show_export_timing)
+        .when(|app| app.caps().is_desktop()),
     Setting::form("preview-quality", "Preview quality", "", Settings::show_preview_quality).in_setup(OnboardingStep::Preview),
     Setting::switch("full-preview", "Full-resolution preview",
         "When nothing has changed for a moment, renders the whole photo from the original RAW instead of the reduced preview and shows it scaled to your screen. Editing and zooming stay on the fast preview. Needs extra GPU memory and a few seconds on large photos.",

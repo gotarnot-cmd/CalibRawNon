@@ -52,7 +52,12 @@ pub(crate) fn show_indicator(
     }
     // Right-to-left toolbars place the spinner before the chip.
     let chip = moduwu_design::secondary_button(ui, label);
-    ui.spinner();
+    // egui's spinner requests an immediate repaint every frame. Export
+    // progress already has a worker-driven tick: avoid defeating its 30 Hz
+    // throttle with an otherwise decorative animation.
+    if first.id != BackgroundTaskId::Export {
+        ui.spinner();
+    }
     let mut cancel = None;
     moduwu_design::dropdown_menu(&chip, |ui| {
         // The tip wraps at this width rather than widening the menu.

@@ -8,7 +8,7 @@ mod dcp;
 mod icc;
 
 use crate::color_math::{
-    linear_srgb_to_oklab, oklab_to_linear_srgb, rec2020_to_linear_srgb, srgb_encode,
+    linear_srgb_to_oklab, oklab_to_linear_srgb, rec2020_to_linear_srgb, srgb_encode, CubicHermiteLut,
 };
 use crate::matrix::transform;
 use dcp::{as_shot_white_xy_from_tags, profile_from_tags, profile_identity_from_tags, TiffReader};
@@ -596,9 +596,10 @@ fn sample_natural_cubic(points: &[[f32; 2]], second: &[f64], x: f32) -> f32 {
 /// the largest channel, so the colour stays within white. Mirrors
 /// `apply_output_encoding` in profile.wgsl so exports match the preview.
 pub(super) fn display_linear_rec2020_to_srgb(rgb: [f32; 3]) -> [f32; 3] {
-    static SRGB_REACH: LazyLock<[f32; 3]> = LazyLock::new(|| gamut_reach(rec2020_to_linear_srgb));
+    static SRGB_GAMUT: LazyLock<[GamutChannel; 3]> =
+        LazyLock::new(|| gamut_channels(gamut_reach(rec2020_to_linear_srgb)));
     let within_white = compress_display_brightness(rec2020_to_linear_srgb(rgb), rgb_fits_display);
-    compress_gamut_distances(within_white, *SRGB_REACH).map(srgb_encode)
+    compress_gamut_distances(within_white, *SRGB_GAMUT).map(srgb_encode)
 }
 
 /// Channel distances from the achromatic axis up to this are kept exactly by
@@ -644,6 +645,47 @@ pub(super) fn gamut_reach(rec2020_to_target: impl Fn([f32; 3]) -> [f32; 3]) -> [
     reach
 }
 
+/// One output channel's gamut-compression constants: its `limit` (how far
+/// Rec.2020 reaches outside the space there, [`gamut_reach`]) and the `scale`
+/// that takes that limit to 1. The scale depends only on the limit, so it is
+/// computed once per space ([`gamut_channels`]) instead of per pixel.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GamutChannel {
+    scale: f32,
+    limit: f32,
+}
+
+/// The [`GamutChannel`]s for a space whose [`gamut_reach`] is `reach`.
+pub(super) fn gamut_channels(reach: [f32; 3]) -> [GamutChannel; 3] {
+    reach.map(|limit| {
+        if limit <= 1.0 + 1e-6 {
+            return GamutChannel { scale: 1.0, limit };
+        }
+        // Solving t + span / (1 + (span / s)³)^(1/3) = 1 for s, span = limit - t.
+        let span = limit - DISPLAY_GAMUT_THRESHOLD;
+        let scale = span / ((span / (1.0 - DISPLAY_GAMUT_THRESHOLD)).powi(3) - 1.0).cbrt();
+        GamutChannel { scale, limit }
+    })
+}
+
+/// `x / (1 + x³)^(1/3)`, the shape of [`compress_gamut_distance`] without its
+/// threshold and scale, as a table. Its slope is `(1 + x³)^(-4/3)`, so the
+/// cubic table matches the curve to far less than one 16-bit step. Beyond
+/// the table the curve is within a thousandth of 1 and the exact formula
+/// runs instead, for the rare far out-of-gamut pixel.
+const GAMUT_LUT_MAX: f32 = 8.0;
+const GAMUT_LUT_INTERVALS: usize = 4096;
+
+static GAMUT_LUT: LazyLock<CubicHermiteLut> = LazyLock::new(|| {
+    CubicHermiteLut::new(
+        0.0,
+        GAMUT_LUT_MAX,
+        GAMUT_LUT_INTERVALS,
+        |x| x / (1.0 + x.powi(3)).cbrt(),
+        |x| (1.0 + x.powi(3)).powf(-4.0 / 3.0),
+    )
+});
+
 /// Moves the out-of-gamut chroma of linear RGB `rgb` into its unit cube's
 /// non-negative range, after ACES Reference Gamut Compression (Academy, ACES
 /// RGC specification). Each channel's distance from the largest channel,
@@ -659,7 +701,7 @@ pub(super) fn gamut_reach(rec2020_to_target: impl Fn([f32; 3]) -> [f32; 3]) -> [
 /// hue, so noise around the hue of a neon blue flips pixels between saturated
 /// blue and dull teal. Channel distances have no corners. The largest channel
 /// is kept, and the map is scale invariant.
-pub(super) fn compress_gamut_distances(rgb: [f32; 3], reach: [f32; 3]) -> [f32; 3] {
+pub(super) fn compress_gamut_distances(rgb: [f32; 3], channels: [GamutChannel; 3]) -> [f32; 3] {
     let achromatic = rgb[0].max(rgb[1]).max(rgb[2]);
     // Without a positive channel there is no colour to keep.
     if achromatic <= 0.0 {
@@ -667,23 +709,23 @@ pub(super) fn compress_gamut_distances(rgb: [f32; 3], reach: [f32; 3]) -> [f32; 
     }
     std::array::from_fn(|channel| {
         let distance = (achromatic - rgb[channel]) / achromatic;
-        achromatic - compress_gamut_distance(distance, reach[channel]) * achromatic
+        achromatic - compress_gamut_distance(distance, channels[channel]) * achromatic
     })
 }
 
 /// One channel's distance through [`compress_gamut_distances`]' curve, which
 /// takes `limit` to 1. A limit of 1 (a channel no Rec.2020 colour leaves)
 /// keeps every distance.
-fn compress_gamut_distance(distance: f32, limit: f32) -> f32 {
+fn compress_gamut_distance(distance: f32, channel: GamutChannel) -> f32 {
     let threshold = DISPLAY_GAMUT_THRESHOLD;
-    if distance <= threshold || limit <= 1.0 + 1e-6 {
+    if distance <= threshold || channel.limit <= 1.0 + 1e-6 {
         return distance;
     }
-    // Solving t + span / (1 + (span / s)³)^(1/3) = 1 for s, span = limit - t.
-    let span = limit - threshold;
-    let scale = span / ((span / (1.0 - threshold)).powi(3) - 1.0).cbrt();
-    let excess = ((distance - threshold) / scale).min(DISPLAY_GAMUT_MAX_EXCESS);
-    threshold + scale * excess / (1.0 + excess.powi(3)).cbrt()
+    let excess = ((distance - threshold) / channel.scale).min(DISPLAY_GAMUT_MAX_EXCESS);
+    if excess <= GAMUT_LUT_MAX {
+        return threshold + channel.scale * GAMUT_LUT.eval(excess);
+    }
+    threshold + channel.scale * excess / (1.0 + excess.powi(3)).cbrt()
 }
 
 /// Rolls colours brighter than a display (a channel above 1) back into it, for

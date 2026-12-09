@@ -75,12 +75,25 @@ fn spawn_desktop_library_batch_export(
     let spawn_result = std::thread::Builder::new()
         .name("calibraw-library-batch-export".to_owned())
         .spawn(move || {
+            // Coalesce progress events into 30 Hz UI wakeups. egui subtracts
+            // one predicted frame from delayed requests; add it back so a
+            // 60/120 Hz display does not turn this into 60/40 Hz progress.
+            // Completion below and user cancellation still wake immediately.
+            let request_progress_repaint = || {
+                let frame_time = repaint.input(|input| {
+                    std::time::Duration::try_from_secs_f32(input.predicted_dt)
+                        .unwrap_or_default()
+                });
+                repaint.request_repaint_after(
+                    std::time::Duration::from_nanos(33_333_334) + frame_time,
+                );
+            };
             for job in jobs {
                 if context.cancellation.load(Ordering::Acquire) {
                     break;
                 }
                 let _ = worker_sender.send(LibraryBatchExportEvent::Started { job: job.clone() });
-                repaint.request_repaint();
+                request_progress_repaint();
 
                 let request = prepare_desktop_library_export_item(&job, &context);
 
@@ -95,7 +108,7 @@ fn spawn_desktop_library_batch_export(
                             path: None,
                             error: Some(error),
                         });
-                        repaint.request_repaint();
+                        request_progress_repaint();
                         continue;
                     }
                 };
@@ -125,7 +138,7 @@ fn spawn_desktop_library_batch_export(
                             ExportItemEvent::Render(_) => return,
                         };
                         let _ = worker_sender.send(event);
-                        repaint.request_repaint();
+                        request_progress_repaint();
                     });
 
                 let cancelled = context.cancellation.load(Ordering::Acquire);
@@ -143,7 +156,7 @@ fn spawn_desktop_library_batch_export(
                     };
                     let _ =
                         worker_sender.send(LibraryBatchExportEvent::ItemFinished { path, error });
-                    repaint.request_repaint();
+                    request_progress_repaint();
                 }
                 if cancelled {
                     break;
