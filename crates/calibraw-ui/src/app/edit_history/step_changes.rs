@@ -348,7 +348,8 @@ impl Changes {
             &[],
             &[("Brightness", |e| e.brightness, Format::signed(0))],
         );
-        if before.tone_curve != after.tone_curve
+        if before.parametric_tone != after.parametric_tone
+            || before.tone_curve != after.tone_curve
             || before.tone_curve_red != after.tone_curve_red
             || before.tone_curve_green != after.tone_curve_green
             || before.tone_curve_blue != after.tone_curve_blue
@@ -415,6 +416,9 @@ impl Changes {
             &after.color_grading,
         );
 
+        if before.sensor_defects != after.sensor_defects {
+            self.push(P::Detail, keys(&["Dead pixels"]), Change::Changed);
+        }
         self.switch(
             P::Detail,
             keys(&["Remove hot pixels"]),

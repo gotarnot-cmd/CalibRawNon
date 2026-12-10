@@ -459,6 +459,7 @@ fn render(
     let edits = edits.into_applied();
     let corrections = SourceCorrections {
         hot_pixels: edits.exposure.removes_hot_pixels(),
+        sensor_defects: edits.exposure.sensor_defects,
         lens: edits.lens.requested_correction(&input.raw),
     };
     let raw = corrections

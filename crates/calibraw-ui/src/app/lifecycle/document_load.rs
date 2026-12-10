@@ -320,6 +320,7 @@ pub(super) fn run_document_load(job: DocumentLoadJob) -> Result<LoadedPreview, L
         let (lens_correction, full_raw) = apply_saved_source_corrections(
             &decoded,
             hot_pixels_removed,
+            exposure.sensor_defects,
             saved_lens,
             automatic_lens,
             &mut sidecar_warning,
@@ -593,6 +594,7 @@ pub(super) fn prepare_ahead_of_open(
     let (lens_correction, full_raw) = apply_saved_source_corrections(
         &decoded,
         source_removes_hot_pixels(&exposure, &decoded.original),
+        exposure.sensor_defects,
         saved_lens,
         context.automatic_lens,
         &mut None,
@@ -958,6 +960,7 @@ fn record_edit_state(exposure: &ExposureParams, masks: &MaskStack) {
 fn apply_saved_source_corrections(
     decoded: &RequestedDecode,
     hot_pixels: bool,
+    sensor_defects: calibraw_core::pipeline::SensorDefectMap,
     saved_lens: Option<crate::sidecar::LensEditState>,
     automatic_lens: AutomaticLensCorrection,
     sidecar_warning: &mut Option<String>,
@@ -985,11 +988,15 @@ fn apply_saved_source_corrections(
         }
     }
     let selection = lens_correction.requested_correction();
+    if !sensor_defects.matches(&decoded.original) {
+        append_notice(sidecar_warning, tr("Saved defect calibration does not match this camera or mosaic size; clear the calibration before exporting."));
+    }
     let without_lens = SourceCorrections {
         hot_pixels,
+        sensor_defects,
         lens: None,
     };
-    // Without a lens correction the corrections cannot fail.
+    // Invalid calibration keeps the original source; the mismatch warning above explains it.
     let corrected_without_lens = || {
         decoded
             .decoded

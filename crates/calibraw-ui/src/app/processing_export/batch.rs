@@ -81,8 +81,7 @@ fn spawn_desktop_library_batch_export(
             // Completion below and user cancellation still wake immediately.
             let request_progress_repaint = || {
                 let frame_time = repaint.input(|input| {
-                    std::time::Duration::try_from_secs_f32(input.predicted_dt)
-                        .unwrap_or_default()
+                    std::time::Duration::try_from_secs_f32(input.predicted_dt).unwrap_or_default()
                 });
                 repaint.request_repaint_after(
                     std::time::Duration::from_nanos(33_333_334) + frame_time,
@@ -273,9 +272,10 @@ fn prepare_desktop_library_export_item(
 
     let corrections = SourceCorrections {
         hot_pixels: edits.exposure.removes_hot_pixels(),
+        sensor_defects: edits.exposure.sensor_defects,
         lens: edits.lens.requested_correction(&original_raw),
     };
-    // Only the lens correction fails.
+    // Lens correction or a mismatched sensor calibration can fail.
     let raw = corrections.apply_shared(&original_raw).map_err(|error| {
         tr_fmt(
             "{source}: lens correction failed: {error}",

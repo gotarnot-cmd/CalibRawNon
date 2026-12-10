@@ -52,6 +52,20 @@ impl CalibRawApp {
         })
     }
 
+    /// Auto must not reuse bins from an earlier render of this photo.
+    pub(crate) fn auto_tone_suggestion(&self) -> Option<ExposureParams> {
+        if self.preview.original_requested
+            || self.preview.pending_stage.is_some()
+            || self.preview.fitted_rendering()
+            || self.preview.histogram.pending
+            || self.preview.histogram.displayed != self.histogram_key()
+        {
+            return None;
+        }
+        let histogram = self.current_preview_histogram()?;
+        calibraw_core::pipeline::auto_tone(&histogram.channels[3], &self.develop.exposure)
+    }
+
     pub(crate) fn current_preview_histogram(&self) -> Option<&PreviewHistogram> {
         let graph = self.preview.gpu_pipeline.as_ref()?;
         self.preview

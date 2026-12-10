@@ -42,7 +42,9 @@ impl CalibRawApp {
     pub(in crate::app) fn queue_pending_lens_correction(&mut self, frame: &eframe::Frame) {
         self.poll_lens_correction_worker(frame);
         let hot_pixels = self.requested_hot_pixel_removal();
-        if hot_pixels == self.develop.hot_pixels_removed {
+        if hot_pixels == self.develop.hot_pixels_removed
+            && self.develop.exposure.sensor_defects == self.develop.applied_sensor_defects
+        {
             self.develop.hot_pixels_failed = None;
         }
         let purpose = if self.develop.lens_correction_dirty {
@@ -50,6 +52,7 @@ impl CalibRawApp {
         } else if self.hot_pixel_removal_stale() {
             SourceTask::HotPixels {
                 removed: hot_pixels,
+                calibration_key: self.develop.exposure.sensor_defects.fingerprint(),
             }
         } else {
             return;
@@ -66,6 +69,7 @@ impl CalibRawApp {
         // aberration alone and the photo keeps its geometry.
         let corrections = SourceCorrections {
             hot_pixels,
+            sensor_defects: self.develop.exposure.sensor_defects,
             lens: self.develop.lens_correction.requested_correction(),
         };
 
@@ -160,7 +164,7 @@ impl CalibRawApp {
                             .corrections
                             .apply_shared(&request.original_raw)
                             .map_err(|error| {
-                                // Only the lens correction fails.
+                                // Lens correction or a mismatched sensor calibration can fail.
                                 let selection = request
                                     .corrections
                                     .lens
@@ -263,8 +267,11 @@ impl CalibRawApp {
     /// has not failed to be prepared.
     fn hot_pixel_removal_stale(&self) -> bool {
         let requested = self.requested_hot_pixel_removal();
-        requested != self.develop.hot_pixels_removed
-            && self.develop.hot_pixels_failed != Some(requested)
+        (requested != self.develop.hot_pixels_removed
+            || self.develop.exposure.sensor_defects != self.develop.applied_sensor_defects)
+            && !(self.develop.hot_pixels_failed == Some(requested)
+                && self.develop.failed_sensor_defects
+                    == Some(self.develop.exposure.sensor_defects.fingerprint()))
     }
 
     /// Reports a source the task for `purpose` could not prepare or install.
@@ -273,8 +280,12 @@ impl CalibRawApp {
     fn source_task_failed(&mut self, purpose: SourceTask, message: String) {
         match purpose {
             SourceTask::Lens => self.report_error(ErrorKind::LensCorrection, message),
-            SourceTask::HotPixels { removed } => {
+            SourceTask::HotPixels {
+                removed,
+                calibration_key,
+            } => {
                 self.develop.hot_pixels_failed = Some(removed);
+                self.develop.failed_sensor_defects = Some(calibration_key);
                 self.report_error(ErrorKind::Preview, message);
             }
         }
@@ -296,6 +307,7 @@ impl CalibRawApp {
         self.preview.keep_prepared_source(PreparedSource {
             corrections: SourceCorrections {
                 hot_pixels: self.develop.hot_pixels_removed,
+                sensor_defects: self.develop.applied_sensor_defects,
                 lens: lens.applied.then(|| lens.requested_correction()).flatten(),
             },
             quality,
@@ -546,6 +558,7 @@ impl CalibRawApp {
         self.develop.loaded_raw = Some(prepared.full_raw);
         self.develop.preview_raw = Some(prepared.preview_raw);
         self.develop.hot_pixels_removed = prepared.corrections.hot_pixels;
+        self.develop.applied_sensor_defects = prepared.corrections.sensor_defects;
         self.preview.detail_pending_stage = None;
         self.preview.navigation_pending_stage = None;
         self.preview.detail_urgent = false;

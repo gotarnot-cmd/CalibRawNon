@@ -14,6 +14,10 @@ pub struct SourceCorrections {
     /// Repair the hot pixels ([`remove_hot_pixels`]): the edit's
     /// `hot_pixel_removal` as it renders (`ExposureParams::removes_hot_pixels`).
     pub hot_pixels: bool,
+    /// Native-mosaic calibration, independent of the Detail card switch.
+    /// A bad/mismatched saved map fails preparation instead of repairing a
+    /// different camera's coordinates.
+    pub sensor_defects: super::SensorDefectMap,
     /// The lens correction; `None` keeps the original geometry.
     pub lens: Option<LensCorrection>,
 }
@@ -21,14 +25,21 @@ pub struct SourceCorrections {
 impl SourceCorrections {
     /// Whether the corrections leave every RAW as decoded.
     pub fn is_none(&self) -> bool {
-        !self.hot_pixels && self.lens.is_none()
+        !self.hot_pixels && self.sensor_defects.is_empty() && self.lens.is_none()
     }
 
     /// `raw` corrected, or `None` when the corrections change nothing: none
     /// is asked for, or hot pixel removal alone on a RAW without any. Fails
-    /// when the lens correction fails; hot pixel removal cannot.
+    /// when the lens correction fails or a calibration map does not match
+    /// the native sensor; automatic hot pixel removal itself cannot fail.
     pub fn apply(&self, raw: &LoadedRaw) -> Result<Option<LoadedRaw>> {
-        let repaired = self.hot_pixels.then(|| remove_hot_pixels(raw)).flatten();
+        let marked = super::sensor_defects::repair_marked_pixels(raw, self.sensor_defects)?;
+        let source = marked.as_ref().unwrap_or(raw);
+        let repaired = self
+            .hot_pixels
+            .then(|| remove_hot_pixels(source))
+            .flatten()
+            .or(marked);
         match &self.lens {
             Some(lens) => apply_lens_correction(repaired.as_ref().unwrap_or(raw), lens).map(Some),
             None => Ok(repaired),

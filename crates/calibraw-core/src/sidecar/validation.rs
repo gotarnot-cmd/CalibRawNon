@@ -510,6 +510,18 @@ fn geometry_matches_kind(kind: MaskKind, geometry: &MaskGeometry) -> bool {
 }
 
 fn validate_exposure(exposure: &ExposureParams) -> Result<(), SidecarError> {
+    for amount in exposure.parametric_tone {
+        bounded("parametric tone", amount, -100.0, 100.0)?;
+    }
+    let defects = &exposure.sensor_defects;
+    if defects.len > 32 {
+        return invalid("too many calibrated sensor defects");
+    }
+    for [x, y] in defects.pixels.iter().take(defects.len as usize) {
+        if *x >= defects.extent[0] || *y >= defects.extent[1] {
+            return invalid("sensor defect coordinate is outside the calibrated extent");
+        }
+    }
     finite(
         "global adjustment",
         &[

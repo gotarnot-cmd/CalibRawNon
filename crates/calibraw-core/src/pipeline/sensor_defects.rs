@@ -477,3 +477,176 @@ pub fn remove_hot_pixels(raw: &LoadedRaw) -> Option<LoadedRaw> {
         )
     })
 }
+
+/// A small, portable calibration in native decoded-mosaic coordinates, before
+/// lens correction, rotation or crop. Both manual marks and dark-frame outliers
+/// use the existing same-colour repair. The bounded map keeps ExposureParams
+/// cheap to copy; a larger calibration is rejected rather than truncated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SensorDefectMap {
+    pub extent: [u32; 2],
+    pub camera: u64,
+    pub pixels: [[u32; 2]; 32],
+    pub len: u32,
+}
+
+impl SensorDefectMap {
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Stable identity for associating asynchronous failures with the request
+    /// that produced them, without copying the map into every task context.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let words = self.extent.into_iter().chain([self.len]).chain(
+            self.pixels
+                .into_iter()
+                .take(self.len.min(32) as usize)
+                .flatten(),
+        );
+        for byte in self
+            .camera
+            .to_le_bytes()
+            .into_iter()
+            .chain(words.flat_map(u32::to_le_bytes))
+        {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        hash
+    }
+
+    pub fn matches(&self, raw: &LoadedRaw) -> bool {
+        self.is_empty()
+            || (raw.pixel_layout() == PixelLayout::Mosaic
+                && self.extent == [raw.width, raw.height]
+                && self.camera == camera_key(raw))
+    }
+
+    /// Adds a native photosite; duplicates are harmless. Coordinates are zero
+    /// based. This map is camera-model/extent specific, not a camera-serial profile.
+    pub fn insert(&mut self, raw: &LoadedRaw, pixel: [u32; 2]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            raw.pixel_layout() == PixelLayout::Mosaic,
+            "Defect calibration needs a sensor mosaic"
+        );
+        anyhow::ensure!(
+            self.matches(raw),
+            "Defect calibration does not match this camera or mosaic size"
+        );
+        anyhow::ensure!(
+            pixel[0] < raw.width && pixel[1] < raw.height,
+            "Defect coordinate is outside the mosaic"
+        );
+        anyhow::ensure!(self.len <= 32, "Invalid defect calibration length");
+        if self.pixels[..self.len as usize].contains(&pixel) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            self.len < 32,
+            "Defect calibration supports at most 32 photosites"
+        );
+        self.extent = [raw.width, raw.height];
+        self.camera = camera_key(raw);
+        self.pixels[self.len as usize] = pixel;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Detects isolated bright outliers in a covered-lens RAW using the existing
+    /// hot-pixel detector. A dark exposure cannot reveal unresponsive (dead)
+    /// photosites: those must be marked manually using an illuminated image.
+    /// Rejects illuminated frames and maps exceeding the bounded capacity.
+    pub fn from_dark_frame(raw: &LoadedRaw) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            raw.pixel_layout() == PixelLayout::Mosaic,
+            "Dark frame must be an undemosaiced RAW"
+        );
+        let layout = MosaicLayout::of(raw);
+        anyhow::ensure!(
+            layout.len() > 0 && raw.raw_pixels.len() == layout.len(),
+            "Dark frame has no full-resolution mosaic"
+        );
+        let mean = (0..layout.len())
+            .step_by(64)
+            .map(|index| f64::from(layout.normalized(&raw.raw_pixels, index).max(0.0)))
+            .sum::<f64>()
+            / layout.len().div_ceil(64) as f64;
+        anyhow::ensure!(
+            mean < 0.01,
+            "Calibration image is not dark: cover the lens and capture a RAW"
+        );
+        let defects = find_hot_pixels(&layout, &raw.raw_pixels, raw.cfa_kind.period() as usize);
+        anyhow::ensure!(
+            defects.count() <= 32,
+            "Dark frame contains more than 32 defects; calibration was not imported"
+        );
+        let mut map = Self::default();
+        for index in defects.iter() {
+            map.insert(
+                raw,
+                [(index % layout.width) as u32, (index / layout.width) as u32],
+            )?;
+        }
+        Ok(map)
+    }
+}
+
+// Stable FNV-1a, not DefaultHasher (whose persisted representation is unspecified).
+fn camera_key(raw: &LoadedRaw) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in raw
+        .camera_make
+        .bytes()
+        .chain([0])
+        .chain(raw.camera_model.bytes())
+    {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+pub(super) fn repair_marked_pixels(
+    raw: &LoadedRaw,
+    map: SensorDefectMap,
+) -> anyhow::Result<Option<LoadedRaw>> {
+    if map.is_empty() {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        map.matches(raw),
+        "Saved defect calibration does not match this camera or mosaic size"
+    );
+    anyhow::ensure!(
+        map.len <= 32 && raw.pixel_layout() == PixelLayout::Mosaic,
+        "Invalid defect calibration"
+    );
+    let layout = MosaicLayout::of(raw);
+    anyhow::ensure!(
+        raw.raw_pixels.len() == layout.len(),
+        "Defect repair needs the native mosaic"
+    );
+    let mut defects = SensorDefects::none(layout.len());
+    for [x, y] in map.pixels.into_iter().take(map.len as usize) {
+        anyhow::ensure!(
+            x < raw.width && y < raw.height,
+            "Saved defect coordinate is outside the mosaic"
+        );
+        defects.insert(y as usize * layout.width + x as usize);
+    }
+    let mut samples = raw.raw_pixels.to_vec();
+    repair(&layout, &mut samples, &defects);
+    Ok(Some(LoadedRaw {
+        lens_geometry: raw.lens_geometry.clone(),
+        highlight_model_cache: Default::default(),
+        highlight_source_identity: Default::default(),
+        highlight_reference_source: true,
+        ..raw.derive_with(
+            raw.width,
+            raw.height,
+            samples,
+            raw.color_indices.clone(),
+            raw.black_levels_per_pixel.clone(),
+        )
+    }))
+}

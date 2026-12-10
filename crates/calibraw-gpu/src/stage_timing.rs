@@ -83,7 +83,10 @@ pub fn installed() -> bool {
 /// The last finished export's GPU phases, or `None` before the first timed
 /// export. The snapshot is replaced by every timed export.
 pub fn last_export_timing() -> Option<ExportTimingSnapshot> {
-    LAST_EXPORT.lock().ok().and_then(|snapshot| snapshot.clone())
+    LAST_EXPORT
+        .lock()
+        .ok()
+        .and_then(|snapshot| snapshot.clone())
 }
 
 struct Timer {

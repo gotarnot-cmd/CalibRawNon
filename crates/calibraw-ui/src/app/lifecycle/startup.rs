@@ -128,6 +128,8 @@ impl CalibRawApp {
                 target_exposure: exposure,
                 lens_correction_dirty: false,
                 hot_pixels_removed: false,
+                applied_sensor_defects: Default::default(),
+                failed_sensor_defects: None,
                 hot_pixels_failed: None,
                 load_receiver: None,
                 loading_label: None,

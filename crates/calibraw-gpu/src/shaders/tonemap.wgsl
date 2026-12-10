@@ -362,7 +362,20 @@ fn tone_curve_tangent(curve: u32, index: u32, count: u32) -> f32 {
 
 fn point_curve_value(curve: u32, input: f32) -> f32 {
     let count = tone_curve_count(curve);
-    let x = clamp(input, 0.0, 1.0);
+    var x = clamp(input, 0.0, 1.0);
+    // Global parametric mode precedes the master point curve. Each quarter
+    // has an endpoint-preserving bump with zero endpoint slope; maximum
+    // displacement 0.04 keeps the input mapping monotonic even at +/-100.
+    // Regions occupy metadata z across the four global curves (Rust stage_params).
+    if curve == 0u {
+        let region = min(u32(x * 4.0), 3u);
+        let amount = tone_curve_block(region, 8u).z;
+        if amount != 0.0 {
+            let local = x * 4.0 - f32(region);
+            let bump = sin(3.141592653589793 * local);
+            x = clamp(x + amount * 0.0004 * bump * bump, 0.0, 1.0);
+        }
+    }
     var segment = count - 2u;
     for (var index = 0u; index + 1u < count; index = index + 1u) {
         if x <= tone_curve_point(curve, index + 1u).x {

@@ -362,6 +362,11 @@ fn render_saved_edits(render: SavedEditsRender<'_>) -> Result<(RawThumbnail, boo
     // longer holds, so they come first.
     let corrections = SourceCorrections {
         hot_pixels: source_corrections && exposure.removes_hot_pixels(),
+        sensor_defects: if source_corrections {
+            exposure.sensor_defects
+        } else {
+            Default::default()
+        },
         lens: source_corrections
             .then(|| lens.requested_correction(&full_raw))
             .flatten(),

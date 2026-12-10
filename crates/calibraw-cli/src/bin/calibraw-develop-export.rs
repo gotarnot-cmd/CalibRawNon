@@ -218,6 +218,7 @@ fn saved_edits(path: &Path, raw: &mut LoadedRaw) -> Result<Edit> {
         .into_applied();
     let corrections = SourceCorrections {
         hot_pixels: edits.exposure.removes_hot_pixels(),
+        sensor_defects: edits.exposure.sensor_defects,
         lens: edits.lens.requested_correction(raw),
     };
     if let Some(corrected) = corrections
