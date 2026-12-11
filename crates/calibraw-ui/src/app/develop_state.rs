@@ -505,6 +505,8 @@ pub(crate) struct DevelopState {
     /// for, which the edit may since have changed until the lens-correction
     /// task prepares it again (`hot_pixel_removal_stale`).
     pub(crate) hot_pixels_removed: bool,
+    pub(crate) applied_sensor_defects: calibraw_core::pipeline::SensorDefectMap,
+    pub(crate) failed_sensor_defects: Option<u64>,
     /// A hot pixel removal the source could not be prepared for, which is not
     /// tried again until the edit asks for the other.
     pub(crate) hot_pixels_failed: Option<bool>,

@@ -8,7 +8,8 @@ mod dcp;
 mod icc;
 
 use crate::color_math::{
-    linear_srgb_to_oklab, oklab_to_linear_srgb, rec2020_to_linear_srgb, srgb_encode, CubicHermiteLut,
+    linear_srgb_to_oklab, oklab_to_linear_srgb, rec2020_to_linear_srgb, srgb_encode,
+    CubicHermiteLut,
 };
 use crate::matrix::transform;
 use dcp::{as_shot_white_xy_from_tags, profile_from_tags, profile_identity_from_tags, TiffReader};

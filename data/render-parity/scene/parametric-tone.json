@@ -1,0 +1,12 @@
+{
+  "edits": {
+    "exposure": {
+      "parametric_tone": [
+        35,
+        20,
+        -15,
+        -30
+      ]
+    }
+  }
+}

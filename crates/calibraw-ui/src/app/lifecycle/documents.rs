@@ -335,6 +335,8 @@ impl CalibRawApp {
         self.develop.lens_correction = LensCorrectionState::default();
         self.develop.lens_correction_dirty = false;
         self.develop.hot_pixels_removed = false;
+        self.develop.applied_sensor_defects = Default::default();
+        self.develop.failed_sensor_defects = None;
         self.develop.hot_pixels_failed = None;
         self.preview.lens_original_cache = None;
         self.preview.lens_corrected_cache = None;
@@ -447,6 +449,8 @@ impl CalibRawApp {
                 self.develop.lens_correction = loaded.lens_correction;
                 self.develop.lens_correction_dirty = false;
                 self.develop.hot_pixels_removed = loaded.hot_pixels_removed;
+                self.develop.applied_sensor_defects = loaded.exposure.sensor_defects;
+                self.develop.failed_sensor_defects = None;
                 self.develop.hot_pixels_failed = None;
                 self.ui.missing_lens_profile_prompt = None;
                 self.develop_ui.manual_lens_dialog = None;

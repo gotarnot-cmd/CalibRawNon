@@ -286,11 +286,110 @@ impl Sidebar {
         changes
     }
 
-    pub(super) fn show_basic(ui: &mut Ui, exposure: &mut ExposureParams, foldable: bool) -> bool {
+    /// Native coordinates avoid ambiguities introduced by lens correction,
+    /// crop, orientation and a reduced preview. The user can remove each mark.
+    pub(super) fn show_sensor_defects(ui: &mut Ui, app: &mut CalibRawApp) {
+        let Some(raw) = app.develop.original_raw.clone() else {
+            return;
+        };
+        let mut map = app.develop.exposure.sensor_defects;
+        let mut changed = false;
+        let mut import = false;
+        moduwu_design::disclosure(ui, "sensor-defects", tr("Dead pixels"), false, |ui| {
+            let id = ui.id().with("native-defect-coordinate");
+            let mut pixel = ui
+                .ctx()
+                .data(|data| data.get_temp::<[u32; 2]>(id))
+                .unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(tr("X"));
+                ui.add(
+                    moduwu_design::NumberField::new(&mut pixel[0], 0..=raw.width.saturating_sub(1))
+                        .id_salt("defect-x"),
+                );
+                ui.label(tr("Y"));
+                ui.add(
+                    moduwu_design::NumberField::new(
+                        &mut pixel[1],
+                        0..=raw.height.saturating_sub(1),
+                    )
+                    .id_salt("defect-y"),
+                );
+            });
+            ui.ctx().data_mut(|data| data.insert_temp(id, pixel));
+            if moduwu_design::secondary_button(ui, tr("Mark pixel"))
+                .on_hover_text(tr("Zero-based native RAW coordinates, before crop, rotation and lens correction. Up to 32 marks including dark-frame calibration."))
+                .clicked()
+            {
+                match map.insert(&raw, pixel) {
+                    Ok(()) => changed = true,
+                    Err(error) => app.ui.notice = Some(format!("{error:#}")),
+                }
+            }
+            import = moduwu_design::secondary_button(ui, tr("Import dark frame"))
+                .on_hover_text(tr("Covered-lens RAW from the same camera. Detects hot photosites; unresponsive pixels need manual marks."))
+                .clicked();
+            let mut remove = None;
+            for (index, pixel) in map.pixels.iter().take(map.len.min(32) as usize).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}, {}", pixel[0], pixel[1]));
+                    if moduwu_design::secondary_button(ui, tr("Remove")).clicked() {
+                        remove = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove {
+                map.pixels.copy_within(index + 1..map.len as usize, index);
+                map.len -= 1;
+                map.pixels[map.len as usize] = [0; 2];
+                if map.is_empty() {
+                    map = Default::default();
+                }
+                changed = true;
+            }
+            if !map.is_empty()
+                && moduwu_design::secondary_button(ui, tr("Clear calibration")).clicked()
+            {
+                map = Default::default();
+                changed = true;
+            }
+        });
+        if changed {
+            app.develop.exposure.sensor_defects = map;
+            app.develop.hot_pixels_failed = None;
+            app.mark_pipeline_dirty();
+        }
+        if import {
+            app.import_dark_frame();
+        }
+    }
+
+    pub(super) fn show_basic(
+        ui: &mut Ui,
+        exposure: &mut ExposureParams,
+        auto_tone: Option<ExposureParams>,
+        offer_auto: bool,
+        foldable: bool,
+    ) -> bool {
         let mut changed = false;
         let card = adjustment_cards::PhotoCard::group(AdjustmentGroup::Light);
-        let action =
-            Self::adjustment_card(ui, "Light", true, foldable, card.state(exposure), |ui| {
+        let action = Self::adjustment_card(
+            ui,
+            "Light",
+            true,
+            foldable,
+            card.state(exposure),
+            |ui| {
+                if offer_auto && ui.add_enabled_ui(auto_tone.is_some(), |ui| {
+                    moduwu_design::secondary_button(ui, tr("Auto"))
+                        .on_hover_text(tr("Adjusts exposure, contrast, blacks and whites from the current luminance histogram."))
+                        .clicked()
+                }).inner {
+                    if let Some(suggested) = auto_tone {
+                        *exposure = suggested;
+                        changed = true;
+                    }
+                }
                 changed |=
                     AdjustmentSlider::new(tr("Exposure"), &mut exposure.exposure, -5.0..=5.0)
                         .decimals(2)
@@ -324,7 +423,8 @@ impl Sidebar {
                         .decimals(0)
                         .step(1.0)
                         .show(ui);
-            });
+            },
+        );
         changed |= card.apply(action, exposure);
         changed
     }
@@ -353,6 +453,82 @@ impl Sidebar {
                 .decimals(0)
                 .step(1.0)
                 .show(ui);
+                moduwu_design::action_row(ui, |ui| {
+                    // A session-local clipboard keeps the typed curve data;
+                    // pasting never replaces unrelated photo adjustments.
+                    let id = egui::Id::new("tone-curve-clipboard");
+                    if moduwu_design::secondary_button(ui, tr("Copy curve")).clicked() {
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                id,
+                                (
+                                    exposure.tone_curve,
+                                    exposure.tone_curve_red,
+                                    exposure.tone_curve_green,
+                                    exposure.tone_curve_blue,
+                                    exposure.parametric_tone,
+                                    exposure.tone_curve_response,
+                                ),
+                            )
+                        });
+                    }
+                    let copied = ui.ctx().data(|data| {
+                        data.get_temp::<(
+                            crate::pipeline::PointCurve,
+                            crate::pipeline::PointCurve,
+                            crate::pipeline::PointCurve,
+                            crate::pipeline::PointCurve,
+                            [f32; 4],
+                            crate::pipeline::ToneResponse,
+                        )>(id)
+                    });
+                    if ui
+                        .add_enabled_ui(copied.is_some(), |ui| {
+                            moduwu_design::secondary_button(ui, tr("Paste curve")).clicked()
+                        })
+                        .inner
+                    {
+                        if let Some((rgb, red, green, blue, regions, response)) = copied {
+                            exposure.tone_curve = rgb;
+                            exposure.tone_curve_red = red;
+                            exposure.tone_curve_green = green;
+                            exposure.tone_curve_blue = blue;
+                            exposure.parametric_tone = regions;
+                            exposure.tone_curve_response = response;
+                            changed = true;
+                        }
+                    }
+                });
+                let mode_id = ui.id().with("parametric-mode");
+                let mut parametric = ui
+                    .ctx()
+                    .data(|data| data.get_temp::<bool>(mode_id))
+                    .unwrap_or(false);
+                moduwu_design::segmented_control(
+                    ui,
+                    &mut parametric,
+                    &[(false, tr("Point")), (true, tr("Parametric"))],
+                    ui.available_width().max(1.0),
+                );
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(mode_id, parametric));
+                if parametric {
+                    for (index, label) in [
+                        (3, "Highlights"),
+                        (2, "Lights"),
+                        (1, "Darks"),
+                        (0, "Shadows"),
+                    ] {
+                        changed |= AdjustmentSlider::new(
+                            tr(label),
+                            &mut exposure.parametric_tone[index],
+                            -100.0..=100.0,
+                        )
+                        .decimals(0)
+                        .step(1.0)
+                        .show(ui);
+                    }
+                }
                 moduwu_design::section_separator(ui);
                 changed |= tone_curve_channel_editor(
                     ui,

@@ -4,6 +4,11 @@ use super::*;
 
 pub(crate) enum DesktopPickerEvent {
     RawFile(Option<PathBuf>),
+    DarkFrame {
+        generation: u64,
+        previous: u64,
+        result: Result<Option<Box<calibraw_core::pipeline::SensorDefectMap>>, String>,
+    },
     LibraryFolder(Option<PathBuf>),
     /// Photos to copy into `folder`, a library folder.
     LibraryImport {

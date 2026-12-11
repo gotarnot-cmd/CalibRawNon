@@ -177,6 +177,7 @@ impl ExposureParams {
             treatment,
             brightness,
             tone_curve,
+            parametric_tone,
             tone_curve_response,
             tone_curve_red,
             tone_curve_green,
@@ -188,6 +189,7 @@ impl ExposureParams {
             ai_denoise_enabled,
             ai_denoise_amount,
             hot_pixel_removal,
+            sensor_defects: _,
             demosaic_mode,
             dual_threshold,
             frequency_chroma,
@@ -236,6 +238,7 @@ impl ExposureParams {
             ExposureSection::Group(AdjustmentGroup::ToneCurve) => {
                 self.brightness = brightness;
                 self.tone_curve = tone_curve;
+                self.parametric_tone = parametric_tone;
                 self.tone_curve_response = tone_curve_response;
                 self.tone_curve_red = tone_curve_red;
                 self.tone_curve_green = tone_curve_green;
@@ -325,6 +328,7 @@ impl LocalAdjustments {
             AdjustmentGroup::ToneCurve => {
                 self.brightness = defaults.brightness;
                 self.tone_curve = defaults.tone_curve;
+                self.parametric_tone = defaults.parametric_tone;
                 self.tone_curve_response = defaults.tone_curve_response;
                 self.tone_curve_red = defaults.tone_curve_red;
                 self.tone_curve_green = defaults.tone_curve_green;

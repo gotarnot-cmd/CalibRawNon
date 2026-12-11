@@ -411,6 +411,10 @@ pub struct ExposureParams {
     #[serde(default, skip_serializing_if = "super::geometry::is_zero")]
     pub brightness: f32,
     pub tone_curve: PointCurve,
+    /// Scene-curve regions, shadows through highlights, in -100..100.
+    /// Zero leaves the existing point curve exactly unchanged.
+    #[serde(default, skip_serializing_if = "parametric_is_zero")]
+    pub parametric_tone: [f32; 4],
     /// How [`Self::tone_curve`] treats colour; the red, green and blue
     /// curves are per channel either way. Written in every file: one without
     /// it was saved before [`ToneResponse::Rgb`] (`migrations/tone_responses.rs`).
@@ -441,6 +445,8 @@ pub struct ExposureParams {
     /// [`remove_hot_pixels`]: super::remove_hot_pixels
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hot_pixel_removal: bool,
+    #[serde(default, skip_serializing_if = "super::SensorDefectMap::is_empty")]
+    pub sensor_defects: super::SensorDefectMap,
     pub demosaic_mode: DemosaicMode,
     pub dual_threshold: f32,
     pub frequency_chroma: f32,
@@ -538,6 +544,13 @@ pub fn sigmoid_contrast_from_percent(contrast: f32) -> f32 {
 
 impl ExposureParams {
     pub fn sanitize_tone_curves(&mut self) {
+        for amount in &mut self.parametric_tone {
+            *amount = if amount.is_finite() {
+                amount.clamp(-100.0, 100.0)
+            } else {
+                0.0
+            };
+        }
         self.tone_curve.sanitize();
         self.tone_curve_red.sanitize();
         self.tone_curve_green.sanitize();
@@ -592,6 +605,7 @@ impl Default for ExposureParams {
             treatment: Treatment::Color,
             brightness: 0.0,
             tone_curve: PointCurve::linear(),
+            parametric_tone: [0.0; 4],
             tone_curve_response: ToneResponse::Rgb,
             tone_curve_red: PointCurve::linear(),
             tone_curve_green: PointCurve::linear(),
@@ -603,6 +617,7 @@ impl Default for ExposureParams {
             ai_denoise_enabled: false,
             ai_denoise_amount: default_ai_denoise_amount(),
             hot_pixel_removal: false,
+            sensor_defects: super::SensorDefectMap::default(),
             demosaic_mode: DemosaicMode::Reference,
             dual_threshold: 20.0,
             frequency_chroma: 1.0,
@@ -657,4 +672,8 @@ const fn default_sharpen_radius() -> f32 {
 
 const fn default_sharpen_detail() -> f32 {
     25.0
+}
+
+fn parametric_is_zero(amounts: &[f32; 4]) -> bool {
+    *amounts == [0.0; 4]
 }

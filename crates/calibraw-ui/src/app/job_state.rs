@@ -91,7 +91,7 @@ pub(super) enum SourceTask {
     /// The lens correction changed, and perhaps the hot pixel removal too.
     Lens,
     /// Only the hot pixel removal changed, to `removed`.
-    HotPixels { removed: bool },
+    HotPixels { removed: bool, calibration_key: u64 },
 }
 
 pub(super) enum ForegroundOperationContext {

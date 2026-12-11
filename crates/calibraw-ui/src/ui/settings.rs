@@ -1463,7 +1463,9 @@ impl Settings {
         use calibraw_gpu::stage_timing;
 
         if !stage_timing::requested() {
-            ui.label(tr("Restart with CALIBRAW_GPU_STAGE_TIMING=1 to collect GPU export timings."));
+            ui.label(tr(
+                "Restart with CALIBRAW_GPU_STAGE_TIMING=1 to collect GPU export timings.",
+            ));
             return;
         }
         if !stage_timing::installed() {

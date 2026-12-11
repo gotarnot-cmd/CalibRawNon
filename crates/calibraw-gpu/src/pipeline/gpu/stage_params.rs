@@ -345,13 +345,25 @@ pub(super) fn pack_scene_tone_params(ctx: &GpuParamContext<'_>) -> SceneToneUnif
                 | u32::from(adjustments.point_colors.has_adjustments())
                 | (u32::from(adjustments.point_color_visualize.is_some()) << 1)
         });
-    let tone_curves = [
+    let mut tone_curves = [
         &exposure.tone_curve,
         &exposure.tone_curve_red,
         &exposure.tone_curve_green,
         &exposure.tone_curve_blue,
     ]
     .map(pack_local_point_curve);
+    // Metadata z is reserved for global parametric regions, shadows through
+    // highlights. Local mask curves keep it zero. No buffer layout changes.
+    for (curve, amount) in tone_curves.iter_mut().zip(exposure.parametric_tone) {
+        curve[8][2] = if amount.is_finite() {
+            amount.clamp(-100.0, 100.0)
+        } else {
+            0.0
+        };
+    }
+    if exposure.parametric_tone.iter().any(|&amount| amount != 0.0) {
+        tone_curves[0][8][1] = 0.0;
+    }
     let mut point_colors = [PackedPointColor::zeroed(); MAX_POINT_COLORS];
     for (destination, point) in point_colors.iter_mut().zip(exposure.point_colors.iter()) {
         *destination = pack_point_color(*point);

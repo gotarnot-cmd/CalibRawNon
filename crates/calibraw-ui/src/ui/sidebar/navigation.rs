@@ -388,10 +388,21 @@ impl Sidebar {
     ) {
         let mut changed = false;
         let mut lens_changed = false;
+        // Auto Tone needs a fresh histogram even when its plot is collapsed.
+        let offer_auto = app.caps().is_desktop();
+        app.preview.histogram.visible_this_frame |= offer_auto;
+        let auto_tone = offer_auto.then(|| app.auto_tone_suggestion()).flatten();
         let mut ai_denoise_request = None;
         let white_balance_raw = app.develop.loaded_raw.clone();
         let area_picker_before = app.develop_ui.area_picker;
         let hot_pixels = app.hot_pixel_removal_available();
+        if app.caps().is_desktop()
+            && hot_pixels
+            && (layout != ScreenLayout::Vertical
+                || app.develop_ui.adjustment_section == AdjustmentSection::Detail)
+        {
+            Self::show_sensor_defects(ui, app);
+        }
         let ai_denoise = develop::AiDenoiseOffer::for_photo(app.develop.loaded_raw.as_deref());
         // A sensor without colour filters has no colours to mix or calibrate.
         let monochrome_sensor = app
@@ -444,7 +455,13 @@ impl Sidebar {
                 AdjustmentSection::Light => {
                     Self::show_camera_profile_selector(ui, app, frame);
                     Self::show_film_negative_card(ui, app, layout);
-                    changed |= Self::show_basic(ui, &mut app.develop.exposure, false);
+                    changed |= Self::show_basic(
+                        ui,
+                        &mut app.develop.exposure,
+                        auto_tone,
+                        offer_auto,
+                        false,
+                    );
                     Self::show_camera_match_card(ui, app, layout);
                 }
                 AdjustmentSection::ToneCurve => {
@@ -527,7 +544,13 @@ impl Sidebar {
                         }
                     }
                     DevelopCard::Light => {
-                        changed |= Self::show_basic(ui, &mut app.develop.exposure, true);
+                        changed |= Self::show_basic(
+                            ui,
+                            &mut app.develop.exposure,
+                            auto_tone,
+                            offer_auto,
+                            true,
+                        );
                     }
                     DevelopCard::ToneCurve => {
                         changed |= Self::show_tone_curve(

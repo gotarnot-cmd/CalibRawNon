@@ -2,6 +2,59 @@ use super::*;
 use crate::i18n::{tr, tr_fmt};
 
 impl CalibRawApp {
+    /// Decode calibration on the picker worker, not on egui's thread. Capture
+    /// document generation and the old map so a late result cannot overwrite
+    /// another photo, an undo, or manual marks made while the dialog was open.
+    pub(crate) fn import_dark_frame(&mut self) {
+        if !self.caps().is_desktop() || self.ui.desktop_picker_receiver.is_some() {
+            return;
+        }
+        let Some(source) = self.develop.original_raw.clone() else {
+            return;
+        };
+        let generation = self.persistence.document_generation;
+        let previous = self.develop.exposure.sensor_defects;
+        let gate = self.library.decode_gate();
+        let dialog = crate::platform::FileDialog::new();
+        self.ui.desktop_picker_receiver = Some(spawn_ui_worker(&self.egui_ctx, move || {
+            let result = (|| -> Result<_, String> {
+                let Some(path) = dialog.pick_file_on_worker() else {
+                    return Ok(None);
+                };
+                let _guard = gate
+                    .write()
+                    .map_err(|_| "RAW decode gate was poisoned".to_owned())?;
+                let dark = calibraw_core::pipeline::load_raw_file(&path)
+                    .map_err(|error| format!("Dark-frame decode failed: {error:#}"))?;
+                if dark.width != source.width
+                    || dark.height != source.height
+                    || dark.camera_make != source.camera_make
+                    || dark.camera_model != source.camera_model
+                    || dark.cfa_kind != source.cfa_kind
+                {
+                    return Err(
+                        "Dark frame must match the camera, CFA and native mosaic dimensions"
+                            .to_owned(),
+                    );
+                }
+                let detected = calibraw_core::pipeline::SensorDefectMap::from_dark_frame(&dark)
+                    .map_err(|error| format!("{error:#}"))?;
+                let mut merged = previous;
+                for pixel in detected.pixels.into_iter().take(detected.len as usize) {
+                    merged
+                        .insert(&source, pixel)
+                        .map_err(|error| format!("{error:#}"))?;
+                }
+                Ok(Some(Box::new(merged)))
+            })();
+            crate::app::DesktopPickerEvent::DarkFrame {
+                generation,
+                previous: previous.fingerprint(),
+                result,
+            }
+        }));
+    }
+
     /// Asks for a photo to open: a native file dialog, or the platform's
     /// document picker where photos live in its media library.
     pub fn open_file_dialog(&mut self, _frame: &eframe::Frame) {
@@ -167,6 +220,25 @@ impl CalibRawApp {
         };
         self.ui.desktop_picker_receiver = None;
         match result {
+            crate::app::DesktopPickerEvent::DarkFrame {
+                generation,
+                previous,
+                result,
+            } => {
+                if generation == self.persistence.document_generation
+                    && previous == self.develop.exposure.sensor_defects.fingerprint()
+                {
+                    match result {
+                        Ok(Some(map)) => {
+                            self.develop.exposure.sensor_defects = *map;
+                            self.develop.hot_pixels_failed = None;
+                            self.mark_pipeline_dirty();
+                        }
+                        Ok(None) => {}
+                        Err(error) => self.report_error(ErrorKind::Preview, error),
+                    }
+                }
+            }
             crate::app::DesktopPickerEvent::RawFile(Some(path)) => self.open_path(path, frame),
             crate::app::DesktopPickerEvent::LibraryFolder(Some(folder)) => {
                 self.library.open_folder(folder, &self.egui_ctx);

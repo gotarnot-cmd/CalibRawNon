@@ -1,4 +1,6 @@
 mod adjustment_blend;
+mod auto_tone;
+pub use auto_tone::auto_tone;
 pub mod adjustment_groups;
 pub use adjustment_groups::{AdjustmentGroup, AdjustmentGroupSet};
 pub mod alignment;
@@ -34,7 +36,7 @@ mod rendered_loader;
 mod scene_depth;
 pub use scene_depth::{DisparityMap, SceneCamera, SceneDepth};
 mod sensor_defects;
-pub use sensor_defects::remove_hot_pixels;
+pub use sensor_defects::{remove_hot_pixels, SensorDefectMap};
 pub mod sigmoid;
 mod source_corrections;
 pub use source_corrections::SourceCorrections;
