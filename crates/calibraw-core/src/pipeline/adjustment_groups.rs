@@ -328,7 +328,6 @@ impl LocalAdjustments {
             AdjustmentGroup::ToneCurve => {
                 self.brightness = defaults.brightness;
                 self.tone_curve = defaults.tone_curve;
-                self.parametric_tone = defaults.parametric_tone;
                 self.tone_curve_response = defaults.tone_curve_response;
                 self.tone_curve_red = defaults.tone_curve_red;
                 self.tone_curve_green = defaults.tone_curve_green;
